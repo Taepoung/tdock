@@ -2734,7 +2734,6 @@ class DockerTUI(App):
                     with Horizontal(classes="tz-row"):
                         yield Input(placeholder="Docker Hub username", id="hub-user")
                         yield Input(placeholder="access token (or password)", password=True, id="hub-token")
-                    yield Checkbox("Log out when tdock exits", value=sudo_mode(), id="hub-autologout")
                     with Horizontal(classes="buttons"):
                         yield Button("Log in", variant="primary", id="hub-login")
                         yield Button("Log out", id="hub-logout")
@@ -2752,7 +2751,6 @@ class DockerTUI(App):
         self.set_interval(5, self.action_refresh_all)
         self.warm_up()
         self.query_one("#ctable").focus()
-        self.logout_on_exit_flag = sudo_mode()
         self.query_one("#main-tabs", TabbedContent).hide_tab("tab-myhub")
 
     @work(thread=True)
@@ -2895,11 +2893,6 @@ class DockerTUI(App):
     def _hub_logout(self) -> None:
         self.hub_logout()
 
-    logout_on_exit_flag = False
-
-    @on(Checkbox.Changed, "#hub-autologout")
-    def _autologout(self, e: Checkbox.Changed) -> None:
-        self.logout_on_exit_flag = e.value
 
     # ------------------------------------------------ 새로고침
 
@@ -3423,13 +3416,7 @@ def main() -> None:
                 sys.exit("tdock: permission denied on the Docker socket (you are not in the docker group).\n"
                          "  If you use Docker with sudo on this server, run:  tdock --sudo\n" + GROUP_HINT)
             sys.exit("tdock: cannot reach the Docker daemon.\n" + err)
-    app = DockerTUI()
-    try:
-        app.run()
-    finally:
-        if app.logout_on_exit_flag:
-            subprocess.run([*DOCKER, "logout"], capture_output=True)
-            print("tdock: logged out of Docker Hub (Log out when tdock exits).")
+    DockerTUI().run()
 
 
 if __name__ == "__main__":
