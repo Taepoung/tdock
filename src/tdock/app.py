@@ -956,6 +956,260 @@ class HubBrowser(Vertical):
             self.app.push_screen(RunForm(RunSpec(image=ref, tz=load_state().get("last_tz", TZ_SERVER))))
 
 
+# ---------------------------------------------------------------- 이미지 빌드
+
+DOCKERFILE_RE = re.compile(r"^(.*\.)?dockerfile(\..*)?$|^containerfile$", re.I)
+
+
+def find_dockerfiles(context: str, depth: int = 2) -> list[str]:
+    """context 아래(깊이 2까지)의 Dockerfile 들. context 기준 상대 경로."""
+    out = []
+    base = Path(context)
+    try:
+        for p in sorted(base.rglob("*")):
+            rel = p.relative_to(base)
+            if len(rel.parts) > depth or any(x.startswith(".") for x in rel.parts):
+                continue
+            if p.is_file() and DOCKERFILE_RE.match(p.name):
+                out.append(str(rel))
+            if len(out) >= 50:
+                break
+    except OSError:
+        pass
+    out.sort(key=lambda r: (r.count("/"), r != "Dockerfile", r))
+    return out
+
+
+def dockerfile_stages(path: str) -> list[str]:
+    try:
+        text = Path(path).read_text(errors="replace")
+    except OSError:
+        return []
+    return re.findall(r"^\s*FROM\s+\S+(?:\s+--\S+)*\s+AS\s+(\S+)", text, re.I | re.M)
+
+
+@functools.cache
+def buildkit_progress() -> bool:
+    """BuildKit 이면 --progress=plain 으로 단계별 로그를 받는다 (옛 빌더는 옵션이 없다)."""
+    return "--progress" in docker("build", "--help", check=False)
+
+
+class BuildDirTree(DirectoryTree):
+    def filter_paths(self, paths):
+        return [p for p in paths if _is_dir(p) and not p.name.startswith(".")]
+
+
+def _is_dir(p) -> bool:
+    try:
+        return p.is_dir()
+    except OSError:
+        return False
+
+
+class FolderPick(ModalScreen[Optional[str]]):
+    """빌드할 폴더 고르기"""
+
+    BINDINGS = [Binding("escape", "dismiss(None)", "Cancel")]
+
+    def __init__(self, start: str) -> None:
+        super().__init__()
+        self.start = start if os.path.isdir(start) else str(Path.home())
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="tasklog"):
+            yield Static(Text("Select the build context folder", style="bold"))
+            with Horizontal(classes="pathbar"):
+                yield Button("↑ Up", id="fp-up")
+                yield Input(self.start, id="fp-path", placeholder="Type a path and press Enter")
+            yield BuildDirTree(self.start, id="fp-tree")
+            with Horizontal(classes="buttons"):
+                yield Button("Use this folder", variant="primary", id="fp-ok")
+                yield Button("Cancel (esc)", id="fp-cancel")
+
+    def set_root(self, path: str) -> None:
+        path = os.path.abspath(os.path.expanduser(path))
+        if os.path.isdir(path):
+            self.query_one("#fp-path", Input).value = path
+            self.query_one(BuildDirTree).path = path
+
+    @on(DirectoryTree.DirectorySelected)
+    def _selected(self, e: DirectoryTree.DirectorySelected) -> None:
+        self.query_one("#fp-path", Input).value = str(e.path)
+
+    @on(Input.Submitted, "#fp-path")
+    def _typed(self, e: Input.Submitted) -> None:
+        self.set_root(e.value)
+
+    @on(Button.Pressed)
+    def _pressed(self, e: Button.Pressed) -> None:
+        if e.button.id == "fp-up":
+            self.set_root(str(Path(self.query_one("#fp-path", Input).value).parent))
+        elif e.button.id == "fp-ok":
+            path = self.query_one("#fp-path", Input).value.strip()
+            if os.path.isdir(path):
+                self.dismiss(path)
+            else:
+                self.notify("Not a folder.", severity="warning")
+        elif e.button.id == "fp-cancel":
+            self.dismiss(None)
+
+
+TAG_RE = re.compile(r"[a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)*(?::[\w][\w.-]{0,127})?")
+
+
+class BuildForm(Screen[None]):
+    BINDINGS = [Binding("ctrl+r", "build", "Build"), Binding("escape", "app.pop_screen", "Cancel")]
+
+    def __init__(self) -> None:
+        super().__init__()
+        st = load_state().get("last_build") or {}
+        self.context = st.get("context") or str(Path.home())
+        self.dockerfile = st.get("dockerfile", "")
+        self.tag = st.get("tag", "")
+        self.args_text = st.get("build_args", "")
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        with VerticalScroll(id="form"):
+            yield Static(Text("Build image", style="bold"))
+            yield Label("Context folder  (sent to Docker; .dockerignore is respected)")
+            with Horizontal(classes="image-row"):
+                yield Input(self.context, id="b-context")
+                yield Button("Browse…", id="b-browse")
+            yield Label("Dockerfile")
+            yield Select([], id="b-dockerfile", prompt="(no Dockerfile found in this folder)")
+            yield Label("Image name  (name:tag)")
+            yield Input(self.tag, id="b-tag", placeholder="e.g. myproject:latest")
+            yield Label("Build args  (one per line: KEY=VALUE)")
+            yield TextArea(self.args_text, id="b-args")
+            yield Label("Target stage  (multi-stage Dockerfile; empty = last stage)")
+            yield Select([], id="b-target", prompt="(last stage)")
+            with Horizontal(classes="buttons"):
+                yield Checkbox("No cache (--no-cache)", id="b-nocache")
+                yield Checkbox("Pull newer base images (--pull)", id="b-pull")
+            yield Label("Command to run")
+            yield Static(id="b-preview")
+            yield Static(id="b-errors")
+            with Horizontal(classes="buttons"):
+                yield Button("Build (ctrl+r)", variant="primary", id="b-run")
+                yield Button("Cancel (esc)", id="b-cancel")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.query_one("#b-args", TextArea).show_line_numbers = False
+        self.scan()
+
+    # ---- 폴더 → Dockerfile, 단계, 이름
+    def scan(self) -> None:
+        ctx = self.query_one("#b-context", Input).value.strip()
+        files = find_dockerfiles(ctx) if os.path.isdir(ctx) else []
+        sel = self.query_one("#b-dockerfile", Select)
+        sel.set_options([(f, f) for f in files])
+        if files:
+            sel.value = self.dockerfile if self.dockerfile in files else files[0]
+        tag = self.query_one("#b-tag", Input)
+        if not tag.value and os.path.isdir(ctx):
+            name = re.sub(r"[^a-z0-9._-]+", "-", Path(ctx).name.lower()).strip("-._") or "image"
+            user = getattr(self.app, "hub_user", "")
+            tag.value = f"{user}/{name}:latest" if user else f"{name}:latest"
+        self.scan_stages()
+        self.update_preview()
+
+    def scan_stages(self) -> None:
+        df = self.dockerfile_path()
+        stages = dockerfile_stages(df) if df else []
+        self.query_one("#b-target", Select).set_options([(st, st) for st in stages])
+
+    def dockerfile_path(self) -> str:
+        v = self.query_one("#b-dockerfile", Select).value
+        ctx = self.query_one("#b-context", Input).value.strip()
+        return os.path.join(ctx, v) if isinstance(v, str) else ""
+
+    @on(Input.Submitted, "#b-context")
+    @on(Input.Blurred, "#b-context")
+    def _ctx(self) -> None:
+        self.scan()
+
+    @on(Select.Changed, "#b-dockerfile")
+    def _df(self) -> None:
+        self.scan_stages()
+        self.update_preview()
+
+    @on(Button.Pressed, "#b-browse")
+    def _browse(self) -> None:
+        def chosen(path: Optional[str]) -> None:
+            if path:
+                self.query_one("#b-context", Input).value = path
+                self.query_one("#b-tag", Input).value = ""
+                self.scan()
+        self.app.push_screen(FolderPick(self.query_one("#b-context", Input).value), chosen)
+
+    # ---- 명령
+    def build_args(self) -> list[str]:
+        return [x.strip() for x in self.query_one("#b-args", TextArea).text.splitlines() if x.strip()]
+
+    def command(self) -> list[str]:
+        a = ["build"]
+        if buildkit_progress():
+            a.append("--progress=plain")
+        a += ["-f", self.dockerfile_path(), "-t", self.query_one("#b-tag", Input).value.strip()]
+        for kv in self.build_args():
+            a += ["--build-arg", kv]
+        target = self.query_one("#b-target", Select).value
+        if isinstance(target, str):
+            a += ["--target", target]
+        if self.query_one("#b-nocache", Checkbox).value:
+            a.append("--no-cache")
+        if self.query_one("#b-pull", Checkbox).value:
+            a.append("--pull")
+        a.append(self.query_one("#b-context", Input).value.strip())
+        return a
+
+    def errors(self) -> list[str]:
+        errs = []
+        ctx = self.query_one("#b-context", Input).value.strip()
+        if not os.path.isdir(ctx):
+            errs.append(f"Context folder not found: {ctx}")
+        elif not self.dockerfile_path():
+            errs.append("No Dockerfile found in the context folder (Dockerfile, *.Dockerfile, Containerfile).")
+        tag = self.query_one("#b-tag", Input).value.strip()
+        if not TAG_RE.fullmatch(tag):
+            errs.append("Image name must look like name:tag or user/name:tag (lowercase).")
+        for kv in self.build_args():
+            if "=" not in kv or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", kv.split("=", 1)[0]):
+                errs.append(f"Build arg must be KEY=VALUE: {kv}")
+        return errs
+
+    @on(Input.Changed)
+    @on(TextArea.Changed)
+    @on(Checkbox.Changed)
+    @on(Select.Changed, "#b-target")
+    def update_preview(self) -> None:
+        cmd = shlex.join(["docker", *self.command()])
+        self.query_one("#b-preview", Static).update(Text(cmd, style="green"))
+        self.query_one("#b-errors", Static).update(Text("\n".join(self.errors()), style="red"))
+
+    @on(Button.Pressed, "#b-cancel")
+    def _cancel(self) -> None:
+        self.app.pop_screen()
+
+    @on(Button.Pressed, "#b-run")
+    def action_build(self) -> None:
+        errs = self.errors()
+        if errs:
+            self.notify("\n".join(errs), severity="error")
+            return
+        tag = self.query_one("#b-tag", Input).value.strip()
+        save_state(last_build={"context": self.query_one("#b-context", Input).value.strip(),
+                               "dockerfile": self.query_one("#b-dockerfile", Select).value,
+                               "tag": tag, "build_args": "\n".join(self.build_args())})
+        cmd = self.command()
+        self.app.pop_screen()
+        log = TaskLog(f"Build: {tag}")
+        self.app.push_screen(log)
+        self.app.build_task(log, cmd, tag)
+
+
 class PushPrompt(ModalScreen[Optional[str]]):
     BINDINGS = [Binding("escape", "dismiss(None)", "Cancel")]
 
@@ -2321,6 +2575,7 @@ class ContainerTable(DataTable):
 class ImageTable(DataTable):
     BINDINGS = [
         Binding("n", "app.run_image", "Run this image"),
+        Binding("b", "app.build_image", "Build"),
         Binding("p", "app.pull_image", "Pull"),
         Binding("d", "app.delete_image", "Delete"),
         Binding("left", "app.prev_tab", "Prev tab", show=False),
@@ -3013,6 +3268,24 @@ class DockerTUI(App):
         rc = p.wait()
         self.call_from_thread(log.write, "✓ Done" if rc == 0 else f"✗ Failed (exit {rc})",
                               "bold green" if rc == 0 else "bold red")
+        self.call_from_thread(log.finish)
+        self.call_from_thread(self.action_refresh_all)
+
+    def action_build_image(self) -> None:
+        self.push_screen(BuildForm())
+
+    @work(thread=True)
+    def build_task(self, log: TaskLog, cmd: list[str], tag: str) -> None:
+        say = lambda m, st="": self.call_from_thread(log.write, m, st)
+        say(f"$ docker {shlex.join(cmd)}", "dim")
+        start = time.time()
+        rc = stream_cmd([*DOCKER, *cmd], lambda line: say(line))
+        took = f"{int(time.time() - start)}s"
+        if rc == 0:
+            say(f"\n✓ Built {tag} in {took}", "bold green")
+            say("Next: n in Images to create a container from it, or u in My Hub to push it.")
+        else:
+            say(f"\n✗ Build failed (exit {rc}) after {took}. Scroll up for the failing step.", "bold red")
         self.call_from_thread(log.finish)
         self.call_from_thread(self.action_refresh_all)
 

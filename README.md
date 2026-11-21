@@ -21,7 +21,8 @@ and change the settings of an existing container without losing what you install
   - detects what is installed inside, shows live status and logs
   - changes apply immediately without restarting the container; running jobs are not touched
   - also change auto-restart and the memory limit live (`docker update`)
-- **Images**: pull, delete, run
+- **Images**: pull, delete, run, and **build** (`b`): pick a folder, the Dockerfile is detected
+  (including multi-stage targets), set build args, no-cache/pull, and watch the build log
 - **Hub**: search Docker Hub, browse tags (size, date), pull, or create a container from a tag
 - **My Hub** (when logged in): your public repositories and their tags; pull or run them, and push a local
   image (`u`) as a new repository or as a new tag of the repository you opened.
@@ -120,7 +121,7 @@ tdock --version
 |---|---|
 | Containers | `n` new, `m` recreate, `v` services, `s` start/stop, `t` restart, `e` shell, `l` logs, `d` delete |
 | Services | `Ctrl+S` apply, `Esc` close |
-| Images | `n` run this image, `p` pull, `d` delete |
+| Images | `n` run this image, `b` build, `p` pull, `d` delete |
 | Hub / My Hub | `/` search (Hub), `Enter` show tags, `p` pull, `n` run this image, `u` push (My Hub) |
 | Mount folder tree | `→` add mount, `Backspace` parent, `o` open folder, `r` refresh |
 | Everywhere | `←` `→` switch tabs, `F5` refresh, `q` quit, `Ctrl+R` run (in the form), `Esc` cancel |
