@@ -2734,7 +2734,8 @@ class DockerTUI(App):
                     with Horizontal(classes="tz-row"):
                         yield Input(placeholder="Docker Hub username", id="hub-user")
                         yield Input(placeholder="access token (or password)", password=True, id="hub-token")
-                    yield Checkbox("Log out when tdock exits", value=sudo_mode(), id="hub-autologout")
+                    yield Checkbox("Log out when tdock exits", value=bool(load_state().get("logout_on_exit")),
+                                   id="hub-autologout")
                     with Horizontal(classes="buttons"):
                         yield Button("Log in", variant="primary", id="hub-login")
                         yield Button("Log out", id="hub-logout")
@@ -2752,7 +2753,7 @@ class DockerTUI(App):
         self.set_interval(5, self.action_refresh_all)
         self.warm_up()
         self.query_one("#ctable").focus()
-        self.logout_on_exit_flag = sudo_mode()
+        self.logout_on_exit_flag = bool(load_state().get("logout_on_exit"))
         self.query_one("#main-tabs", TabbedContent).hide_tab("tab-myhub")
 
     @work(thread=True)
@@ -2900,6 +2901,7 @@ class DockerTUI(App):
     @on(Checkbox.Changed, "#hub-autologout")
     def _autologout(self, e: Checkbox.Changed) -> None:
         self.logout_on_exit_flag = e.value
+        save_state(logout_on_exit=e.value)
 
     # ------------------------------------------------ 새로고침
 
