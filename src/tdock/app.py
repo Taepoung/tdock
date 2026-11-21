@@ -2643,6 +2643,7 @@ class DockerTUI(App):
     #settings .section { margin-top: 1; text-style: bold; color: $accent; }
     #settings .subsection { margin-top: 1; text-style: bold; }
     #settings .tz-row Input { width: 40; }
+    #settings .hub-user { width: 40; }
     #account-status, #docker-info { height: auto; }
     .tz-row Select { width: 40; }
     .tz-row #tz-other { width: 30; }
@@ -2738,15 +2739,19 @@ class DockerTUI(App):
                         yield Button("Log in with browser", variant="primary", id="hub-login-web")
                     yield Static(Text("Shows a one-time code; open login.docker.com/activate on your PC or phone and "
                                       "enter it. tdock steps aside while you sign in.", style="dim"))
-                    yield Label("Option 2 — Access token", classes="subsection")
-                    with Horizontal(classes="tz-row"):
-                        yield Input(placeholder="Docker Hub username", id="hub-user")
-                        yield Input(placeholder="access token (or password)", password=True, id="hub-token")
-                    yield Checkbox("Log out when tdock exits", value=bool(load_state().get("logout_on_exit")),
-                                   id="hub-autologout")
+                    yield Label("Username  (for options 2 and 3)", classes="subsection")
+                    yield Input(placeholder="Docker Hub username", id="hub-user", classes="hub-user")
+                    yield Label("Option 2 — Password in the terminal  (tdock never sees it)", classes="subsection")
                     with Horizontal(classes="buttons"):
+                        yield Button("Log in in terminal", id="hub-login-term")
+                    yield Label("Option 3 — Access token here", classes="subsection")
+                    with Horizontal(classes="tz-row"):
+                        yield Input(placeholder="access token (or password)", password=True, id="hub-token")
                         yield Button("Log in with token", id="hub-login")
+                    with Horizontal(classes="buttons"):
                         yield Button("Log out", id="hub-logout")
+                        yield Checkbox("Log out when tdock exits", value=bool(load_state().get("logout_on_exit")),
+                                       id="hub-autologout")
                     yield Static(Text("Tokens: Docker Hub → Account settings → Personal access tokens. "
                                       "Read-only is enough to pull; pushing (u in My Hub) needs Read & Write.",
                                       style="dim"))
@@ -2896,29 +2901,47 @@ class DockerTUI(App):
     def _hub_login(self) -> None:
         self.hub_login()
 
-    @on(Button.Pressed, "#hub-login-web")
-    def _hub_login_web(self) -> None:
+    def confirm_sudo_login(self, then) -> None:
         if sudo_mode():
             self.push_screen(Confirm("Log in under --sudo?",
                                      "Your login will be stored for root on this server. Anyone who can run "
                                      "\"sudo docker\" here can use it until you log out."),
-                             lambda ok: ok and self.browser_login())
+                             lambda ok: ok and then())
         else:
-            self.browser_login()
+            then()
 
-    def browser_login(self) -> None:
-        """docker login 의 웹 로그인(기기 코드). 터미널을 잠시 docker 에 넘겨준다."""
+    @on(Button.Pressed, "#hub-login-web")
+    def _hub_login_web(self) -> None:
+        self.confirm_sudo_login(lambda: self.terminal_login(
+            [], "browser",
+            ["Open the URL below on your PC or phone and enter the code.",
+             "This server has no browser: you do not need to press Enter here, just wait.",
+             "(If you are already logged in, Docker reuses that login. Log out first to switch accounts.)"]))
+
+    @on(Button.Pressed, "#hub-login-term")
+    def _hub_login_term(self) -> None:
+        user = self.query_one("#hub-user", Input).value.strip()
+        if not user:
+            self.notify("Enter your Docker Hub username first.", severity="warning")
+            self.query_one("#hub-user", Input).focus()
+            return
+        self.confirm_sudo_login(lambda: self.terminal_login(
+            ["--username", user], "password in the terminal",
+            [f"Docker will ask for the password (or an access token) of {user}.",
+             "What you type is not shown and never passes through tdock."]))
+
+    def terminal_login(self, args: list[str], how: str, hints: list[str]) -> None:
+        """docker login 을 터미널에서 직접 실행한다 (웹 로그인, 또는 비밀번호 프롬프트)."""
         with self.suspend():
-            print("\n== Docker Hub login (browser) ==")
-            print("Open the URL below on your PC or phone and enter the code.")
-            print("This server has no browser: you do not need to press Enter here, just wait.")
-            print("(If you are already logged in, Docker reuses that login. Log out first to switch accounts.)\n",
-                  flush=True)
+            print(f"\n== Docker Hub login ({how}) ==")
+            for line in hints:
+                print(line)
+            print(flush=True)
             # Ctrl+C 는 docker login 만 취소하고 tdock 에는 전달되지 않게
             old = signal.signal(signal.SIGINT, signal.SIG_IGN)
             try:
-                rc = subprocess.run([*DOCKER, "login"], preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL)
-                                    ).returncode
+                rc = subprocess.run([*DOCKER, "login", *args],
+                                    preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL)).returncode
                 try:
                     input("\nPress Enter to return to tdock..." if rc == 0 else
                           f"\nLogin did not finish (exit {rc}). Press Enter to return to tdock...")
