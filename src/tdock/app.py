@@ -687,6 +687,194 @@ class TaskLog(ModalScreen[None]):
         self.action_close()
 
 
+class HubRepoTable(DataTable):
+    BINDINGS = [
+        Binding("slash", "search", "Search"),
+        Binding("left", "app.prev_tab", "Prev tab", show=False),
+        Binding("right", "app.next_tab", "← → Tabs"),
+    ]
+
+    def action_search(self) -> None:
+        box = _ancestor(self, HubBrowser)
+        if box.query("Input.hub-query"):
+            box.query_one("Input.hub-query").focus()
+
+
+class HubTagTable(DataTable):
+    BINDINGS = [
+        Binding("p", "pull", "Pull"),
+        Binding("n", "run", "Run this image"),
+        Binding("left", "app.prev_tab", "Prev tab", show=False),
+        Binding("right", "app.next_tab", "← → Tabs"),
+    ]
+
+    def action_pull(self) -> None:
+        _ancestor(self, HubBrowser).pull_selected()
+
+    def action_run(self) -> None:
+        _ancestor(self, HubBrowser).run_selected()
+
+
+class HubBrowser(Vertical):
+    """Hub 탭(검색)과 My Hub 탭(내 공개 저장소)이 같이 쓰는 저장소 → 태그 브라우저."""
+
+    def __init__(self, mine: bool, **kw) -> None:
+        super().__init__(**kw)
+        self.mine = mine
+        self.p = "myhub" if mine else "hub"
+        self.repo = ""
+        self.tags: list[dict] = []
+        self.loaded = False
+
+    def compose(self) -> ComposeResult:
+        if self.mine:
+            yield Static(id=f"{self.p}-who")
+        else:
+            yield Input(placeholder="Search Docker Hub and press Enter  (e.g. pytorch, nvidia/cuda)  — / to focus",
+                        id=f"{self.p}-query", classes="hub-query")
+        with Horizontal(classes="hub-body"):
+            with Vertical():
+                yield HubRepoTable(id=f"{self.p}-repos", cursor_type="row", zebra_stripes=True)
+            with Vertical():
+                yield Input(placeholder="Tag filter (e.g. cuda12 runtime)", id=f"{self.p}-tagfilter",
+                            classes="hub-tagfilter")
+                yield HubTagTable(id=f"{self.p}-tags", cursor_type="row", zebra_stripes=True)
+        yield Static(id=f"{self.p}-status")
+
+    def on_mount(self) -> None:
+        repos = self.query_one(HubRepoTable)
+        if self.mine:
+            repos.add_columns("Repository", "Pulls", "Updated", "Description")
+        else:
+            repos.add_columns("Repository", "★", "Description")
+        self.query_one(HubTagTable).add_columns("Tag", "Size", "Updated")
+        self.status("Press / and type a search term." if not self.mine else "")
+
+    def status(self, msg: str, style: str = "dim") -> None:
+        self.query_one(f"#{self.p}-status", Static).update(Text(msg, style=style))
+
+    def activate(self) -> None:
+        """탭을 열 때: 목록에 포커스, My Hub 는 처음 한 번 불러온다."""
+        self.query_one(HubRepoTable).focus()
+        if self.mine and not self.loaded:
+            self.load_mine()
+
+    # ---- 저장소 목록
+    @on(Input.Submitted, ".hub-query")
+    def _query(self, e: Input.Submitted) -> None:
+        q = e.value.strip()
+        if q:
+            self.search(q)
+            self.query_one(HubRepoTable).focus()
+
+    @work(thread=True, exclusive=True, group="hub-repos")
+    def search(self, q: str) -> None:
+        call = self.app.call_from_thread
+        call(self.status, f"Searching '{q}'...")
+        try:
+            rows = []
+            for r in docker_json_lines("search", "--limit", "50", "--no-trunc", "--format", "{{json .}}", q):
+                off = r.get("IsOfficial") in (True, "true", "[OK]")
+                rows.append((r["Name"], [Text(r["Name"] + (" official" if off else ""), style="bold" if off else ""),
+                                         str(r.get("StarCount") or 0), Text((r.get("Description") or "")[:80], style="dim")],
+                             (not off, -int(r.get("StarCount") or 0))))
+        except Exception as e:
+            call(self.status, f"Search failed: {e}", "red")
+            return
+        rows.sort(key=lambda r: r[2])
+        call(self.fill_repos, [(k, cells) for k, cells, _ in rows],
+             f"Results for '{q}': {len(rows)}. Enter on a repository shows its tags.")
+
+    @work(thread=True, exclusive=True, group="hub-repos")
+    def load_mine(self) -> None:
+        call = self.app.call_from_thread
+        hub_username.cache_clear()
+        user = hub_username()
+        self.loaded = True
+        if not user:
+            call(self.status, "Not logged in to Docker Hub (Settings tab).", "yellow")
+            return
+        call(self.query_one(f"#{self.p}-who", Static).update, Text.assemble(
+            ("Docker Hub: ", "bold"), (user, "bold green"),
+            ("   public repositories only — private ones are not listed, but you can still pull/push them by name",
+             "dim")))
+        call(self.status, f"Loading repositories of {user}...")
+        try:
+            repos = hub_get(f"repositories/{user}/?page_size=100").get("results", [])
+        except Exception as e:
+            call(self.status, f"Failed to load repositories: {e}", "red")
+            return
+        repos.sort(key=lambda r: r.get("last_updated") or "", reverse=True)
+        rows = [(f"{user}/{r['name']}", [f"{user}/{r['name']}", str(r.get("pull_count", 0)),
+                                         ago(r.get("last_updated") or ""),
+                                         Text((r.get("description") or "")[:60], style="dim")]) for r in repos]
+        call(self.fill_repos, rows, f"{len(rows)} public repositories. Enter on a repository shows its tags."
+             if rows else "No public repositories yet. Push one from the Images tab (u).")
+
+    def fill_repos(self, rows: list, msg: str) -> None:
+        t = self.query_one(HubRepoTable)
+        t.clear()
+        seen = set()
+        for key, cells in rows:
+            if key not in seen:
+                seen.add(key)
+                t.add_row(*cells, key=key)
+        self.status(msg)
+        if len(rows) == 1:
+            self.load_tags(rows[0][0])
+
+    @on(DataTable.RowSelected, "HubRepoTable")
+    def _repo_selected(self, e: DataTable.RowSelected) -> None:
+        self.load_tags(e.row_key.value)
+
+    # ---- 태그
+    @work(thread=True, exclusive=True, group="hub-tags")
+    def load_tags(self, repo: str) -> None:
+        call = self.app.call_from_thread
+        call(self.status, f"Loading tags of {repo}...")
+        try:
+            data = hub_get(f"repositories/{hub_repo_path(repo)}/tags?page_size=100&ordering=last_updated")
+        except Exception as e:
+            call(self.status, f"Failed to load tags: {e}", "red")
+            return
+        self.repo, self.tags = repo, data.get("results", [])
+        call(self.fill_tags)
+        more = f" (latest 100 of {data.get('count')})" if data.get("count", 0) > 100 else ""
+        web = f"https://hub.docker.com/r/{hub_repo_path(repo).removeprefix('library/')}"
+        if hub_repo_path(repo).startswith("library/"):
+            web = f"https://hub.docker.com/_/{repo.split('/')[-1]}"
+        call(self.status, f"{repo}: {len(self.tags)} tags{more}.  p pull · n run   |   {web}")
+        call(self.query_one(HubTagTable).focus)
+
+    @on(Input.Changed, ".hub-tagfilter")
+    def fill_tags(self) -> None:
+        words = self.query_one(f"#{self.p}-tagfilter", Input).value.lower().split()
+        t = self.query_one(HubTagTable)
+        t.clear()
+        seen = set()
+        for tag in self.tags:
+            name = tag["name"]
+            if all(w in name.lower() for w in words) and name not in seen:
+                seen.add(name)
+                size = fmt_bytes(tag["full_size"]) if tag.get("full_size") else ""
+                t.add_row(Text(name), size, ago(tag.get("last_updated", "")), key=name)
+
+    def selected_ref(self) -> Optional[str]:
+        t = self.query_one(HubTagTable)
+        if not self.repo or not t.row_count:
+            self.app.notify("Select a repository (Enter) and a tag first.", severity="warning")
+            return None
+        return f"{self.repo}:{t.coordinate_to_cell_key(t.cursor_coordinate).row_key.value}"
+
+    def pull_selected(self) -> None:
+        if ref := self.selected_ref():
+            self.app.pull(ref)
+
+    def run_selected(self) -> None:
+        if ref := self.selected_ref():
+            self.app.push_screen(RunForm(RunSpec(image=ref, tz=load_state().get("last_tz", TZ_SERVER))))
+
+
 class PushPrompt(ModalScreen[Optional[str]]):
     BINDINGS = [Binding("escape", "dismiss(None)", "Cancel")]
 
@@ -2110,10 +2298,15 @@ class DockerTUI(App):
     .svc-banner Static { width: 1fr; }
     #ssh-keys { height: 4; }
     .tz-row { height: auto; }
+    HubBrowser { height: 1fr; }
+    .hub-body { height: 1fr; }
+    .hub-body > Vertical { width: 1fr; }
+    HubRepoTable, HubTagTable { height: 1fr; }
+    #hub-status, #myhub-status, #myhub-who { height: auto; }
     #settings { padding: 1 2; }
     #settings .section { margin-top: 1; text-style: bold; color: $accent; }
     #settings .tz-row Input { width: 40; }
-    #hub-status, #docker-info { height: auto; }
+    #account-status, #docker-info { height: auto; }
     .tz-row Select { width: 40; }
     .tz-row #tz-other { width: 30; }
     .res-box { height: auto; border: round $panel; padding: 0 1; }
@@ -2158,7 +2351,7 @@ class DockerTUI(App):
         Binding("left", "prev_tab", "Prev tab", show=False),
         Binding("right", "next_tab", "← → Tabs"),
     ]
-    TABS = ["tab-containers", "tab-images", "tab-gpu", "tab-cleanup", "tab-settings"]
+    TABS = ["tab-containers", "tab-images", "tab-hub", "tab-myhub", "tab-gpu", "tab-cleanup", "tab-settings"]
 
     def __init__(self) -> None:
         super().__init__()
@@ -2178,6 +2371,10 @@ class DockerTUI(App):
                         yield Static(id="detail-text")
             with TabPane("Images", id="tab-images"):
                 yield ImageTable(id="itable", cursor_type="row", zebra_stripes=True)
+            with TabPane("Hub", id="tab-hub"):
+                yield HubBrowser(mine=False, id="hub")
+            with TabPane("My Hub", id="tab-myhub"):
+                yield HubBrowser(mine=True, id="myhub")
             with TabPane("GPU", id="tab-gpu"):
                 yield Static(id="gpu-info")
             with TabPane("Cleanup", id="tab-cleanup"):
@@ -2191,7 +2388,7 @@ class DockerTUI(App):
             with TabPane("Settings", id="tab-settings"):
                 with VerticalScroll(id="settings"):
                     yield Label("Docker Hub", classes="section")
-                    yield Static(id="hub-status")
+                    yield Static(id="account-status")
                     if sudo_mode():
                         yield Static(Text(
                             "⚠ You started tdock with --sudo. Logging in stores your Docker Hub token for root, "
@@ -2221,11 +2418,14 @@ class DockerTUI(App):
         self.warm_up()
         self.query_one("#ctable").focus()
         self.logout_on_exit_flag = sudo_mode()
+        self.query_one("#main-tabs", TabbedContent).hide_tab("tab-myhub")
 
     @work(thread=True)
     def warm_up(self) -> None:
         """경로 변환 확인과 rootless 감지를 미리 해둔다 (폼을 열 때 기다리지 않도록)."""
         is_rootless()
+        user = hub_username()
+        self.call_from_thread(self.set_hub_user, user)
         self.pathmap.ensure()
         if not self.server_tz:
             self.server_tz = detect_server_tz()
@@ -2241,6 +2441,8 @@ class DockerTUI(App):
                   "tab-cleanup": "#prune-containers", "tab-settings": "#hub-login"}.get(e.pane.id or "")
         if e.pane.id == "tab-settings":
             self.load_settings()
+        if e.pane.id in ("tab-hub", "tab-myhub"):
+            self.query_one("#hub" if e.pane.id == "tab-hub" else "#myhub", HubBrowser).activate()
         if target:
             self.query_one(target).focus()
 
@@ -2252,8 +2454,27 @@ class DockerTUI(App):
 
     def action_next_tab(self, step: int = 1) -> None:
         tabs = self.query_one("#main-tabs", TabbedContent)
-        i = self.TABS.index(tabs.active) if tabs.active in self.TABS else 0
-        tabs.active = self.TABS[(i + step) % len(self.TABS)]
+        order = [t for t in self.TABS if t != "tab-myhub" or self.hub_user]
+        i = order.index(tabs.active) if tabs.active in order else 0
+        tabs.active = order[(i + step) % len(order)]
+
+    hub_user = ""
+
+    def set_hub_user(self, user: str) -> None:
+        """로그인 상태에 따라 My Hub 탭을 보이거나 숨긴다."""
+        changed = user != self.hub_user
+        self.hub_user = user
+        tabs = self.query_one("#main-tabs", TabbedContent)
+        if user:
+            tabs.show_tab("tab-myhub")
+            if changed:
+                self.query_one("#myhub", HubBrowser).loaded = False
+                if tabs.active == "tab-myhub":
+                    self.query_one("#myhub", HubBrowser).activate()
+        else:
+            if tabs.active == "tab-myhub":
+                tabs.active = "tab-hub"
+            tabs.hide_tab("tab-myhub")
 
     def action_prev_tab(self) -> None:
         self.action_next_tab(-1)
@@ -2286,9 +2507,10 @@ class DockerTUI(App):
         self.call_from_thread(self.show_settings, status, t, user)
 
     def show_settings(self, status: Text, info: Text, user: str) -> None:
-        self.query_one("#hub-status", Static).update(status)
+        self.query_one("#account-status", Static).update(status)
         self.query_one("#docker-info", Static).update(info)
         self.query_one("#hub-logout", Button).disabled = not user
+        self.set_hub_user(user)
         if user and not self.query_one("#hub-user", Input).value:
             self.query_one("#hub-user", Input).value = user
 

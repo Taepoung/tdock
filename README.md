@@ -22,6 +22,9 @@ and change the settings of an existing container without losing what you install
   - changes apply immediately without restarting the container; running jobs are not touched
   - also change auto-restart and the memory limit live (`docker update`)
 - **Images**: pull, push to Docker Hub, delete, run
+- **Hub**: search Docker Hub, browse tags (size, date), pull, or create a container from a tag
+- **My Hub** (when logged in): your public repositories and their tags; pull or run them.
+  Private repositories are not listed (that needs Docker Hub's account API), but pulling and pushing them by name works
 - **Settings**: Docker Hub log in / log out (with a warning under `--sudo`, where the login is shared with
   everyone who can run `sudo docker`), Docker mode, endpoint and path translation
 - **GPU**: memory and utilization per GPU, and which running containers can access it
@@ -117,6 +120,7 @@ tdock --version
 | Containers | `n` new, `m` recreate, `v` services, `s` start/stop, `t` restart, `e` shell, `l` logs, `d` delete |
 | Services | `Ctrl+S` apply, `Esc` close |
 | Images | `n` run this image, `p` pull, `u` push, `d` delete |
+| Hub / My Hub | `/` search, `Enter` show tags, `p` pull, `n` run this image |
 | Mount folder tree | `→` add mount, `Backspace` parent, `o` open folder, `r` refresh |
 | Everywhere | `←` `→` switch tabs, `F5` refresh, `q` quit, `Ctrl+R` run (in the form), `Esc` cancel |
 
