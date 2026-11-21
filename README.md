@@ -27,8 +27,9 @@ and change the settings of an existing container without losing what you install
 - **My Hub** (when logged in): your public repositories and their tags; pull or run them, and push a local
   image (`u`) as a new repository or as a new tag of the repository you opened.
   Private repositories are not listed (that needs Docker Hub's account API), but pulling and pushing them by name works
-- **Settings**: Docker Hub log in / log out (with a warning under `--sudo`, where the login is shared with
-  everyone who can run `sudo docker`), Docker mode, endpoint and path translation
+- **Settings**: Docker Hub log in / log out, either **in the browser** (one-time code, no token needed) or with
+  an **access token**; optional log out on exit. Under `--sudo` it warns that the login is shared with everyone
+  who can run `sudo docker`. Also shows Docker mode, endpoint and path translation
 - **GPU**: memory and utilization per GPU, and which running containers can access it
 - **Cleanup**: disk usage, remove stopped containers, unused images, build cache
 

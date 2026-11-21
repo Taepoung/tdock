@@ -13,6 +13,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import threading
 import time
@@ -2640,6 +2641,7 @@ class DockerTUI(App):
     #hub-status, #myhub-status, #myhub-who { height: auto; }
     #settings { padding: 1 2; }
     #settings .section { margin-top: 1; text-style: bold; color: $accent; }
+    #settings .subsection { margin-top: 1; text-style: bold; }
     #settings .tz-row Input { width: 40; }
     #account-status, #docker-info { height: auto; }
     .tz-row Select { width: 40; }
@@ -2731,13 +2733,19 @@ class DockerTUI(App):
                             "(pull your private images, push or delete in your repositories). "
                             "Prefer a token with the least access you need, and log out when you are done.",
                             style="yellow"))
+                    yield Label("Option 1 — Browser  (no token needed)", classes="subsection")
+                    with Horizontal(classes="buttons"):
+                        yield Button("Log in with browser", variant="primary", id="hub-login-web")
+                    yield Static(Text("Shows a one-time code; open login.docker.com/activate on your PC or phone and "
+                                      "enter it. tdock steps aside while you sign in.", style="dim"))
+                    yield Label("Option 2 — Access token", classes="subsection")
                     with Horizontal(classes="tz-row"):
                         yield Input(placeholder="Docker Hub username", id="hub-user")
                         yield Input(placeholder="access token (or password)", password=True, id="hub-token")
                     yield Checkbox("Log out when tdock exits", value=bool(load_state().get("logout_on_exit")),
                                    id="hub-autologout")
                     with Horizontal(classes="buttons"):
-                        yield Button("Log in", variant="primary", id="hub-login")
+                        yield Button("Log in with token", id="hub-login")
                         yield Button("Log out", id="hub-logout")
                     yield Static(Text("Tokens: Docker Hub → Account settings → Personal access tokens. "
                                       "Read-only is enough to pull; pushing (u in My Hub) needs Read & Write.",
@@ -2774,7 +2782,7 @@ class DockerTUI(App):
         if e.tabbed_content.id != "main-tabs":
             return
         target = {"tab-containers": "#ctable", "tab-images": "#itable",
-                  "tab-cleanup": "#prune-containers", "tab-settings": "#hub-login"}.get(e.pane.id or "")
+                  "tab-cleanup": "#prune-containers", "tab-settings": "#hub-login-web"}.get(e.pane.id or "")
         if e.pane.id == "tab-settings":
             self.load_settings()
         if e.pane.id in ("tab-hub", "tab-myhub"):
@@ -2887,6 +2895,38 @@ class DockerTUI(App):
     @on(Button.Pressed, "#hub-login")
     def _hub_login(self) -> None:
         self.hub_login()
+
+    @on(Button.Pressed, "#hub-login-web")
+    def _hub_login_web(self) -> None:
+        if sudo_mode():
+            self.push_screen(Confirm("Log in under --sudo?",
+                                     "Your login will be stored for root on this server. Anyone who can run "
+                                     "\"sudo docker\" here can use it until you log out."),
+                             lambda ok: ok and self.browser_login())
+        else:
+            self.browser_login()
+
+    def browser_login(self) -> None:
+        """docker login 의 웹 로그인(기기 코드). 터미널을 잠시 docker 에 넘겨준다."""
+        with self.suspend():
+            print("\n== Docker Hub login (browser) ==")
+            print("Open the URL below on your PC or phone and enter the code.")
+            print("This server has no browser: you do not need to press Enter here, just wait.")
+            print("(If you are already logged in, Docker reuses that login. Log out first to switch accounts.)\n",
+                  flush=True)
+            # Ctrl+C 는 docker login 만 취소하고 tdock 에는 전달되지 않게
+            old = signal.signal(signal.SIGINT, signal.SIG_IGN)
+            try:
+                rc = subprocess.run([*DOCKER, "login"], preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL)
+                                    ).returncode
+                try:
+                    input("\nPress Enter to return to tdock..." if rc == 0 else
+                          f"\nLogin did not finish (exit {rc}). Press Enter to return to tdock...")
+                except EOFError:
+                    pass
+            finally:
+                signal.signal(signal.SIGINT, old)
+        self.load_settings()
 
     @on(Input.Submitted, "#hub-token")
     def _hub_token_enter(self) -> None:
