@@ -687,12 +687,63 @@ class TaskLog(ModalScreen[None]):
         self.action_close()
 
 
+def push_target(ref: str, user: str, into_repo: str = "") -> str:
+    """올릴 이름 기본값: into_repo 가 있으면 그 저장소의 새 태그, 아니면 user/<이미지 이름>:<태그>"""
+    repo, _, tag = ref.rpartition(":") if ":" in ref.split("/")[-1] else (ref, "", "latest")
+    tag = tag or "latest"
+    if into_repo:
+        return f"{into_repo}:{tag}"
+    return ref if repo.startswith(user + "/") else f"{user}/{repo.split('/')[-1]}:{tag}"
+
+
+class LocalImagePick(ModalScreen[Optional[str]]):
+    """올릴 로컬 이미지 고르기"""
+
+    BINDINGS = [Binding("escape", "dismiss(None)", "Cancel")]
+
+    def __init__(self, refs: list[str], into_repo: str) -> None:
+        super().__init__()
+        self.refs, self.into_repo = refs, into_repo
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="dialog"):
+            where = f"into {self.into_repo} as a new tag" if self.into_repo else "as a new repository"
+            yield Static(Text(f"Push a local image to Docker Hub ({where})", style="bold"))
+            yield Label("Select a local image and press Enter.")
+            yield DataTable(id="local-pick", cursor_type="row")
+
+    def on_mount(self) -> None:
+        t = self.query_one(DataTable)
+        t.add_column("Local image")
+        for r in self.refs:
+            t.add_row(r, key=r)
+        t.focus()
+
+    @on(DataTable.RowSelected)
+    def chosen(self, e: DataTable.RowSelected) -> None:
+        self.dismiss(e.row_key.value)
+
+
 class HubRepoTable(DataTable):
     BINDINGS = [
         Binding("slash", "search", "Search"),
+        Binding("u", "push", "Push"),
         Binding("left", "app.prev_tab", "Prev tab", show=False),
         Binding("right", "app.next_tab", "← → Tabs"),
     ]
+
+    def check_action(self, action: str, parameters: tuple) -> Optional[bool]:
+        # 올리기는 My Hub 에서만, 검색은 Hub 에서만
+        box = _ancestor(self, HubBrowser)
+        mine = bool(box and box.mine)
+        if action == "push":
+            return mine
+        if action == "search":
+            return not mine
+        return True
+
+    def action_push(self) -> None:
+        _ancestor(self, HubBrowser).push_local()
 
     def action_search(self) -> None:
         box = _ancestor(self, HubBrowser)
@@ -702,11 +753,19 @@ class HubRepoTable(DataTable):
 
 class HubTagTable(DataTable):
     BINDINGS = [
+        Binding("u", "push", "Push"),
         Binding("p", "pull", "Pull"),
         Binding("n", "run", "Run this image"),
         Binding("left", "app.prev_tab", "Prev tab", show=False),
         Binding("right", "app.next_tab", "← → Tabs"),
     ]
+
+    def check_action(self, action: str, parameters: tuple) -> Optional[bool]:
+        box = _ancestor(self, HubBrowser)
+        return bool(box and box.mine) if action == "push" else True
+
+    def action_push(self) -> None:
+        _ancestor(self, HubBrowser).push_local()
 
     def action_pull(self) -> None:
         _ancestor(self, HubBrowser).pull_selected()
@@ -869,6 +928,28 @@ class HubBrowser(Vertical):
     def pull_selected(self) -> None:
         if ref := self.selected_ref():
             self.app.pull(ref)
+
+    def push_local(self) -> None:
+        """My Hub: 로컬 이미지를 골라 올린다. 저장소를 선택해 두었으면 그 저장소의 새 태그로."""
+        user = self.app.hub_user
+        if not user:
+            self.app.notify("Log in to Docker Hub on the Settings tab first.", severity="warning")
+            return
+        refs = self.app.image_names
+        if not refs:
+            self.app.notify("No local images to push.", severity="warning")
+            return
+        into = self.repo   # Enter 로 태그를 연 저장소가 있으면 그 저장소에 새 태그로
+
+        def picked(ref: Optional[str]) -> None:
+            if ref:
+                self.app.push_screen(PushPrompt(ref, push_target(ref, user, into)),
+                                     lambda target: target and self.app.push(ref, target, after=self.reload))
+        self.app.push_screen(LocalImagePick(refs, into), picked)
+
+    def reload(self) -> None:
+        self.loaded = False
+        self.activate()
 
     def run_selected(self) -> None:
         if ref := self.selected_ref():
@@ -2944,14 +3025,11 @@ class DockerTUI(App):
         if not user:
             self.notify("Log in to Docker Hub on the Settings tab first (→ to switch tabs).", severity="warning")
             return
-        repo, _, tag = ref.rpartition(":") if ":" in ref.split("/")[-1] else (ref, "", "latest")
-        name = repo.split("/")[-1]
-        default = ref if repo.startswith(user + "/") else f"{user}/{name}:{tag or 'latest'}"
-        self.push_screen(PushPrompt(ref, default), lambda target: target and self.push(ref, target))
+        self.push_screen(PushPrompt(ref, push_target(ref, user)), lambda target: target and self.push(ref, target))
 
-    def push(self, ref: str, target: str) -> None:
+    def push(self, ref: str, target: str, after=None) -> None:
         log = TaskLog(f"Push: {target}")
-        self.push_screen(log)
+        self.push_screen(log, lambda _: after and after())
         self.push_task(log, ref, target)
 
     @work(thread=True)
