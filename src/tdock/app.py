@@ -687,6 +687,41 @@ class TaskLog(ModalScreen[None]):
         self.action_close()
 
 
+class PushPrompt(ModalScreen[Optional[str]]):
+    BINDINGS = [Binding("escape", "dismiss(None)", "Cancel")]
+
+    def __init__(self, ref: str, default: str) -> None:
+        super().__init__()
+        self.ref, self.default = ref, default
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="dialog"):
+            yield Static(Text(f"Push {self.ref} to Docker Hub", style="bold"))
+            yield Label("Push as (username/repository:tag). The image is tagged with this name first if needed.")
+            yield Input(self.default, id="push-target")
+            with Horizontal(classes="buttons"):
+                yield Button("Push", variant="primary", id="push-ok")
+                yield Button("Cancel (esc)", id="push-cancel")
+
+    def _value(self) -> Optional[str]:
+        v = self.query_one("#push-target", Input).value.strip()
+        if not re.fullmatch(r"[a-z0-9]+(?:[._-][a-z0-9]+)*/[a-z0-9]+(?:[._-][a-z0-9]+)*(?::[\w][\w.-]{0,127})?", v):
+            self.notify("Use the form username/repository:tag (lowercase).", severity="warning")
+            return None
+        return v
+
+    @on(Input.Submitted)
+    @on(Button.Pressed, "#push-ok")
+    def ok(self) -> None:
+        v = self._value()
+        if v:
+            self.dismiss(v)
+
+    @on(Button.Pressed, "#push-cancel")
+    def cancel(self) -> None:
+        self.dismiss(None)
+
+
 class LogsView(ModalScreen[None]):
     BINDINGS = [Binding("escape,q", "dismiss", "Close"), Binding("r", "reload", "Refresh")]
 
@@ -2009,14 +2044,19 @@ class ContainerTable(DataTable):
         Binding("e", "app.exec_shell", "Shell"),
         Binding("l", "app.show_logs", "Logs"),
         Binding("d", "app.delete_container", "Delete"),
+        Binding("left", "app.prev_tab", "Prev tab", show=False),
+        Binding("right", "app.next_tab", "← → Tabs"),
     ]
 
 
 class ImageTable(DataTable):
     BINDINGS = [
         Binding("n", "app.run_image", "Run this image"),
-        Binding("p", "app.pull_image", "pull"),
+        Binding("p", "app.pull_image", "Pull"),
+        Binding("u", "app.push_image", "Push"),
         Binding("d", "app.delete_image", "Delete"),
+        Binding("left", "app.prev_tab", "Prev tab", show=False),
+        Binding("right", "app.next_tab", "← → Tabs"),
     ]
 
 
@@ -2070,6 +2110,10 @@ class DockerTUI(App):
     .svc-banner Static { width: 1fr; }
     #ssh-keys { height: 4; }
     .tz-row { height: auto; }
+    #settings { padding: 1 2; }
+    #settings .section { margin-top: 1; text-style: bold; color: $accent; }
+    #settings .tz-row Input { width: 40; }
+    #hub-status, #docker-info { height: auto; }
     .tz-row Select { width: 40; }
     .tz-row #tz-other { width: 30; }
     .res-box { height: auto; border: round $panel; padding: 0 1; }
@@ -2111,7 +2155,10 @@ class DockerTUI(App):
     BINDINGS = [
         Binding("q", "quit", "Quit"),
         Binding("f5,ctrl+l", "refresh_all", "Refresh"),
+        Binding("left", "prev_tab", "Prev tab", show=False),
+        Binding("right", "next_tab", "← → Tabs"),
     ]
+    TABS = ["tab-containers", "tab-images", "tab-gpu", "tab-cleanup", "tab-settings"]
 
     def __init__(self) -> None:
         super().__init__()
@@ -2141,6 +2188,29 @@ class DockerTUI(App):
                         yield Button("Remove untagged images", id="prune-dangling")
                         yield Button("Remove all unused images", id="prune-images", variant="warning")
                         yield Button("Clear build cache", id="prune-build", variant="warning")
+            with TabPane("Settings", id="tab-settings"):
+                with VerticalScroll(id="settings"):
+                    yield Label("Docker Hub", classes="section")
+                    yield Static(id="hub-status")
+                    if sudo_mode():
+                        yield Static(Text(
+                            "⚠ You started tdock with --sudo. Logging in stores your Docker Hub token for root, "
+                            "so anyone on this server who can run \"sudo docker\" can use it "
+                            "(pull your private images, push or delete in your repositories). "
+                            "Prefer a token with the least access you need, and log out when you are done.",
+                            style="yellow"))
+                    with Horizontal(classes="tz-row"):
+                        yield Input(placeholder="Docker Hub username", id="hub-user")
+                        yield Input(placeholder="access token (or password)", password=True, id="hub-token")
+                    yield Checkbox("Log out when tdock exits", value=sudo_mode(), id="hub-autologout")
+                    with Horizontal(classes="buttons"):
+                        yield Button("Log in", variant="primary", id="hub-login")
+                        yield Button("Log out", id="hub-logout")
+                    yield Static(Text("Tokens: Docker Hub → Account settings → Personal access tokens. "
+                                      "Read-only is enough to pull; pushing (u in Images) needs Read & Write.",
+                                      style="dim"))
+                    yield Label("Docker", classes="section")
+                    yield Static(id="docker-info")
         yield Footer()
 
     def on_mount(self) -> None:
@@ -2150,6 +2220,7 @@ class DockerTUI(App):
         self.set_interval(5, self.action_refresh_all)
         self.warm_up()
         self.query_one("#ctable").focus()
+        self.logout_on_exit_flag = sudo_mode()
 
     @work(thread=True)
     def warm_up(self) -> None:
@@ -2167,9 +2238,111 @@ class DockerTUI(App):
         if e.tabbed_content.id != "main-tabs":
             return
         target = {"tab-containers": "#ctable", "tab-images": "#itable",
-                  "tab-cleanup": "#prune-containers"}.get(e.pane.id or "")
+                  "tab-cleanup": "#prune-containers", "tab-settings": "#hub-login"}.get(e.pane.id or "")
+        if e.pane.id == "tab-settings":
+            self.load_settings()
         if target:
             self.query_one(target).focus()
+
+    def check_action(self, action: str, parameters: tuple) -> Optional[bool]:
+        # 폼이나 서비스 화면 위에서는 뒤의 메인 탭을 바꾸지 않는다
+        if action in ("next_tab", "prev_tab") and len(self.screen_stack) > 1:
+            return False
+        return True
+
+    def action_next_tab(self, step: int = 1) -> None:
+        tabs = self.query_one("#main-tabs", TabbedContent)
+        i = self.TABS.index(tabs.active) if tabs.active in self.TABS else 0
+        tabs.active = self.TABS[(i + step) % len(self.TABS)]
+
+    def action_prev_tab(self) -> None:
+        self.action_next_tab(-1)
+
+    # ------------------------------------------------ 설정 탭
+
+    @work(thread=True, exclusive=True, group="settings")
+    def load_settings(self) -> None:
+        hub_username.cache_clear()
+        user = hub_username()
+        mode = "sudo docker (--sudo)" if sudo_mode() else ("rootless" if is_rootless() else "direct")
+        try:
+            version = docker("version", "--format", "{{.Server.Version}}").strip()
+        except DockerError:
+            version = "?"
+        t = Text()
+        for k, v in (("Mode", mode), ("Endpoint", host_socket()), ("Server", version),
+                     ("Server timezone", self.server_tz or "?"),
+                     ("Path translation", ", ".join(self.pathmap.summary()) or "none")):
+            t.append(f"{k:17}", style="bold")
+            t.append(f"{v}\n")
+        status = Text()
+        if user:
+            status.append("● logged in as ", style="green")
+            status.append(user, style="bold green")
+            if sudo_mode():
+                status.append("  (shared with everyone who can run sudo docker)", style="yellow")
+        else:
+            status.append("○ not logged in", style="dim")
+        self.call_from_thread(self.show_settings, status, t, user)
+
+    def show_settings(self, status: Text, info: Text, user: str) -> None:
+        self.query_one("#hub-status", Static).update(status)
+        self.query_one("#docker-info", Static).update(info)
+        self.query_one("#hub-logout", Button).disabled = not user
+        if user and not self.query_one("#hub-user", Input).value:
+            self.query_one("#hub-user", Input).value = user
+
+    def hub_login(self) -> None:
+        user = self.query_one("#hub-user", Input).value.strip()
+        token = self.query_one("#hub-token", Input).value
+        if not user or not token:
+            self.notify("Enter your Docker Hub username and access token.", severity="warning")
+            return
+        if sudo_mode():
+            self.push_screen(Confirm("Log in under --sudo?",
+                                     "Your token will be stored for root on this server. Anyone who can run "
+                                     "\"sudo docker\" here can use it until you log out."),
+                             lambda ok: ok and self.do_login(user, token))
+        else:
+            self.do_login(user, token)
+
+    @work(thread=True, exclusive=True, group="hub-login")
+    def do_login(self, user: str, token: str) -> None:
+        # 토큰은 표준입력으로만 넘긴다 (명령 기록, 프로세스 목록에 남지 않게)
+        p = subprocess.run([*DOCKER, "login", "--username", user, "--password-stdin"],
+                           input=token, capture_output=True, text=True)
+        self.call_from_thread(setattr, self.query_one("#hub-token", Input), "value", "")
+        if p.returncode != 0:
+            self.call_from_thread(self.notify, "Login failed: " + (p.stderr.strip() or p.stdout.strip()),
+                                  severity="error", timeout=10)
+        else:
+            self.call_from_thread(self.notify, f"Logged in to Docker Hub as {user}")
+        self.call_from_thread(self.load_settings)
+
+    @work(thread=True, exclusive=True, group="hub-login")
+    def hub_logout(self) -> None:
+        p = subprocess.run([*DOCKER, "logout"], capture_output=True, text=True)
+        self.call_from_thread(self.notify, "Logged out of Docker Hub" if p.returncode == 0 else
+                              "Logout failed: " + p.stderr.strip(), severity="information" if p.returncode == 0 else "error")
+        self.call_from_thread(self.load_settings)
+
+    @on(Button.Pressed, "#hub-login")
+    def _hub_login(self) -> None:
+        self.hub_login()
+
+    @on(Input.Submitted, "#hub-token")
+    def _hub_token_enter(self) -> None:
+        self.hub_login()
+
+    @on(Button.Pressed, "#hub-logout")
+    def _hub_logout(self) -> None:
+        self.hub_logout()
+
+    logout_on_exit_flag = False
+
+    @on(Checkbox.Changed, "#hub-autologout")
+    def _autologout(self, e: Checkbox.Changed) -> None:
+        self.logout_on_exit_flag = e.value
 
     # ------------------------------------------------ 새로고침
 
@@ -2541,6 +2714,40 @@ class DockerTUI(App):
         self.call_from_thread(log.finish)
         self.call_from_thread(self.action_refresh_all)
 
+    def action_push_image(self) -> None:
+        ref = self.selected("itable")
+        if not ref:
+            return
+        user = hub_username()
+        if not user:
+            self.notify("Log in to Docker Hub on the Settings tab first (→ to switch tabs).", severity="warning")
+            return
+        repo, _, tag = ref.rpartition(":") if ":" in ref.split("/")[-1] else (ref, "", "latest")
+        name = repo.split("/")[-1]
+        default = ref if repo.startswith(user + "/") else f"{user}/{name}:{tag or 'latest'}"
+        self.push_screen(PushPrompt(ref, default), lambda target: target and self.push(ref, target))
+
+    def push(self, ref: str, target: str) -> None:
+        log = TaskLog(f"Push: {target}")
+        self.push_screen(log)
+        self.push_task(log, ref, target)
+
+    @work(thread=True)
+    def push_task(self, log: TaskLog, ref: str, target: str) -> None:
+        say = lambda m, st="": self.call_from_thread(log.write, m, st)
+        if target != ref:
+            p = subprocess.run([*DOCKER, "tag", ref, target], capture_output=True, text=True)
+            if p.returncode != 0:
+                say(f"✗ docker tag failed: {p.stderr.strip()}", "bold red")
+                self.call_from_thread(log.finish)
+                return
+            say(f"✓ Tagged {ref} as {target}", "green")
+        say(f"$ docker push {target}", "dim")
+        rc = stream_cmd([*DOCKER, "push", target], lambda line: say(line))
+        say("✓ Pushed" if rc == 0 else f"✗ Push failed (exit {rc})", "bold green" if rc == 0 else "bold red")
+        self.call_from_thread(log.finish)
+        self.call_from_thread(self.action_refresh_all)
+
     def action_delete_image(self) -> None:
         ref = self.selected("itable")
         if not ref:
@@ -2603,6 +2810,10 @@ def _sudo_keepalive() -> None:
         subprocess.run(["sudo", "-n", "docker", *VERSION_ARGS], capture_output=True)
 
 
+def sudo_mode() -> bool:
+    return DOCKER[:1] == ["sudo"]
+
+
 def use_sudo_docker() -> Optional[str]:
     """tdock --sudo: 비밀번호를 한 번 받고 docker 명령을 sudo 로 실행한다. 실패하면 이유."""
     import sys
@@ -2650,7 +2861,13 @@ def main() -> None:
                 sys.exit("tdock: permission denied on the Docker socket (you are not in the docker group).\n"
                          "  If you use Docker with sudo on this server, run:  tdock --sudo\n" + GROUP_HINT)
             sys.exit("tdock: cannot reach the Docker daemon.\n" + err)
-    DockerTUI().run()
+    app = DockerTUI()
+    try:
+        app.run()
+    finally:
+        if app.logout_on_exit_flag:
+            subprocess.run([*DOCKER, "logout"], capture_output=True)
+            print("tdock: logged out of Docker Hub (Log out when tdock exits).")
 
 
 if __name__ == "__main__":

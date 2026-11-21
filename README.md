@@ -21,7 +21,9 @@ and change the settings of an existing container without losing what you install
   - detects what is installed inside, shows live status and logs
   - changes apply immediately without restarting the container; running jobs are not touched
   - also change auto-restart and the memory limit live (`docker update`)
-- **Images**: pull, delete, run
+- **Images**: pull, push to Docker Hub, delete, run
+- **Settings**: Docker Hub log in / log out (with a warning under `--sudo`, where the login is shared with
+  everyone who can run `sudo docker`), Docker mode, endpoint and path translation
 - **GPU**: memory and utilization per GPU, and which running containers can access it
 - **Cleanup**: disk usage, remove stopped containers, unused images, build cache
 
@@ -114,9 +116,9 @@ tdock --version
 |---|---|
 | Containers | `n` new, `m` recreate, `v` services, `s` start/stop, `t` restart, `e` shell, `l` logs, `d` delete |
 | Services | `Ctrl+S` apply, `Esc` close |
-| Images | `n` run this image, `p` pull, `d` delete |
+| Images | `n` run this image, `p` pull, `u` push, `d` delete |
 | Mount folder tree | `→` add mount, `Backspace` parent, `o` open folder, `r` refresh |
-| Everywhere | `F5` refresh, `q` quit, `Ctrl+R` run (in the form), `Esc` cancel |
+| Everywhere | `←` `→` switch tabs, `F5` refresh, `q` quit, `Ctrl+R` run (in the form), `Esc` cancel |
 
 ## Notes
 
