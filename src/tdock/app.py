@@ -867,8 +867,8 @@ class HubBrowser(Vertical):
         rows = [(f"{user}/{r['name']}", [f"{user}/{r['name']}", str(r.get("pull_count", 0)),
                                          ago(r.get("last_updated") or ""),
                                          Text((r.get("description") or "")[:60], style="dim")]) for r in repos]
-        call(self.fill_repos, rows, f"{len(rows)} public repositories. Enter on a repository shows its tags."
-             if rows else "No public repositories yet. Push one from the Images tab (u).")
+        call(self.fill_repos, rows, f"{len(rows)} public repositories. Enter shows tags, u pushes a local image."
+             if rows else "No public repositories yet. Press u to push a local image.")
 
     def fill_repos(self, rows: list, msg: str) -> None:
         t = self.query_one(HubRepoTable)
@@ -2322,7 +2322,6 @@ class ImageTable(DataTable):
     BINDINGS = [
         Binding("n", "app.run_image", "Run this image"),
         Binding("p", "app.pull_image", "Pull"),
-        Binding("u", "app.push_image", "Push"),
         Binding("d", "app.delete_image", "Delete"),
         Binding("left", "app.prev_tab", "Prev tab", show=False),
         Binding("right", "app.next_tab", "← → Tabs"),
@@ -2485,7 +2484,7 @@ class DockerTUI(App):
                         yield Button("Log in", variant="primary", id="hub-login")
                         yield Button("Log out", id="hub-logout")
                     yield Static(Text("Tokens: Docker Hub → Account settings → Personal access tokens. "
-                                      "Read-only is enough to pull; pushing (u in Images) needs Read & Write.",
+                                      "Read-only is enough to pull; pushing (u in My Hub) needs Read & Write.",
                                       style="dim"))
                     yield Label("Docker", classes="section")
                     yield Static(id="docker-info")
@@ -3016,16 +3015,6 @@ class DockerTUI(App):
                               "bold green" if rc == 0 else "bold red")
         self.call_from_thread(log.finish)
         self.call_from_thread(self.action_refresh_all)
-
-    def action_push_image(self) -> None:
-        ref = self.selected("itable")
-        if not ref:
-            return
-        user = hub_username()
-        if not user:
-            self.notify("Log in to Docker Hub on the Settings tab first (→ to switch tabs).", severity="warning")
-            return
-        self.push_screen(PushPrompt(ref, push_target(ref, user)), lambda target: target and self.push(ref, target))
 
     def push(self, ref: str, target: str, after=None) -> None:
         log = TaskLog(f"Push: {target}")
