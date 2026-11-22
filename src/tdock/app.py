@@ -2502,7 +2502,8 @@ class DockerTUI(App):
     """
     BINDINGS = [
         Binding("q", "quit", "Quit"),
-        Binding("f5,ctrl+l", "refresh_all", "Refresh"),
+        Binding("r", "refresh", "Refresh"),
+        Binding("f5,ctrl+l", "refresh", "Refresh", show=False),
         Binding("left", "prev_tab", "Prev tab", show=False),
         Binding("right", "next_tab", "← → Tabs"),
     ]
@@ -2789,6 +2790,13 @@ class DockerTUI(App):
 
     def action_refresh_all(self) -> None:
         self.load_data()
+
+    def action_refresh(self) -> None:
+        """r / F5: 목록 새로고침, Settings 탭이면 로그인 상태와 Docker 정보도 다시"""
+        self.load_data()
+        if self.query_one("#main-tabs", TabbedContent).active == "tab-settings":
+            self.load_settings()
+        self.notify("Refreshed", timeout=1)
 
     @work(thread=True, exclusive=True, group="refresh")
     def load_data(self) -> None:
