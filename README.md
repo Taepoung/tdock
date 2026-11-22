@@ -127,7 +127,7 @@ tdock --version
 | Images | `n` run this image, `p` pull, `d` delete |
 | Hub / My Hub | `/` search (Hub), `Enter` show tags, `p` pull, `n` run this image, `u` push and `r` reload (My Hub) |
 | Mount folder tree | `→` add mount, `Backspace` parent, `o` open folder, `r` refresh |
-| Everywhere | `←` `→` switch tabs, `r` refresh (also `F5`), `q` quit, `Ctrl+R` run (in the form), `Esc` cancel |
+| Everywhere | `←` `→` switch tabs, `r` refresh, `q` quit, `Ctrl+R` run (in the form), `Esc` cancel |
 
 ## Notes
 

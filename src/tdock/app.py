@@ -2407,6 +2407,8 @@ class CleanupPane(TabScroll):
 # ---------------------------------------------------------------- 앱
 
 class DockerTUI(App):
+    # Ctrl+P 는 VS Code 터미널이 가로채고, tdock 에서는 쓸 일이 없어 명령 팔레트를 끈다
+    ENABLE_COMMAND_PALETTE = False
     TITLE = "tdock"
     CSS = """
     #containers-body { height: 1fr; }
@@ -2503,7 +2505,6 @@ class DockerTUI(App):
     BINDINGS = [
         Binding("q", "quit", "Quit"),
         Binding("r", "refresh", "Refresh"),
-        Binding("f5,ctrl+l", "refresh", "Refresh", show=False),
         Binding("left", "prev_tab", "Prev tab", show=False),
         Binding("right", "next_tab", "← → Tabs"),
     ]
@@ -2792,7 +2793,7 @@ class DockerTUI(App):
         self.load_data()
 
     def action_refresh(self) -> None:
-        """r / F5: 목록 새로고침, Settings 탭이면 로그인 상태와 Docker 정보도 다시"""
+        """r: 목록 새로고침, Settings 탭이면 로그인 상태와 Docker 정보도 다시"""
         self.load_data()
         if self.query_one("#main-tabs", TabbedContent).active == "tab-settings":
             self.load_settings()
