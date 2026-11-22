@@ -2369,7 +2369,16 @@ class ImageTable(DataTable):
     ]
 
 
-class CleanupPane(VerticalScroll):
+class TabScroll(VerticalScroll):
+    """탭 안의 스크롤 영역. 좌우 화살표는 옆으로 스크롤하지 않고 탭을 넘긴다."""
+
+    BINDINGS = [
+        Binding("left", "app.prev_tab", "Prev tab", show=False),
+        Binding("right", "app.next_tab", "← → Tabs"),
+    ]
+
+
+class CleanupPane(TabScroll):
     pass
 
 
@@ -2465,7 +2474,7 @@ class DockerTUI(App):
     #tasklog { width: 90%; height: 85%; border: thick $primary; background: $surface; padding: 1 2; }
     #tasklog RichLog { height: 1fr; border: round $panel; }
     #gpu-info, #df { padding: 1 2; }
-    #cleanup-buttons { height: auto; padding: 0 2; }
+    #cleanup-buttons { height: auto; padding: 0 2; grid-size: 2; grid-gutter: 0 2; }
     #cleanup-buttons Button { margin: 1 1 0 0; }
     """
     BINDINGS = [
@@ -2499,17 +2508,18 @@ class DockerTUI(App):
             with TabPane("My Hub", id="tab-myhub"):
                 yield HubBrowser(mine=True, id="myhub")
             with TabPane("GPU", id="tab-gpu"):
-                yield Static(id="gpu-info")
+                with TabScroll(id="gpu-scroll"):
+                    yield Static(id="gpu-info")
             with TabPane("Cleanup", id="tab-cleanup"):
                 with CleanupPane():
                     yield Static(id="df")
-                    with Horizontal(id="cleanup-buttons"):
+                    with Grid(id="cleanup-buttons"):
                         yield Button("Remove stopped containers", id="prune-containers")
                         yield Button("Remove untagged images", id="prune-dangling")
                         yield Button("Remove all unused images", id="prune-images", variant="warning")
                         yield Button("Clear build cache", id="prune-build", variant="warning")
             with TabPane("Settings", id="tab-settings"):
-                with VerticalScroll(id="settings"):
+                with TabScroll(id="settings"):
                     yield Label("Docker Hub", classes="section")
                     yield Static(id="account-status")
                     if sudo_mode():
@@ -2571,7 +2581,8 @@ class DockerTUI(App):
         # 아래 키 안내는 포커스된 위젯 기준이라, 탭을 바꾸면 그 탭의 목록으로 포커스를 옮긴다
         if e.tabbed_content.id != "main-tabs":
             return
-        target = {"tab-containers": "#ctable", "tab-images": "#itable",
+        # 포커스할 곳이 없는 탭이면 포커스가 이전 탭에 남아 그 탭으로 되돌아가므로, 탭마다 받을 곳을 정해둔다
+        target = {"tab-containers": "#ctable", "tab-images": "#itable", "tab-gpu": "#gpu-scroll",
                   "tab-cleanup": "#prune-containers", "tab-settings": "#hub-login-web"}.get(e.pane.id or "")
         if e.pane.id == "tab-settings":
             self.load_settings()
