@@ -801,9 +801,9 @@ class HubBrowser(Vertical):
             yield Input(placeholder="Search Docker Hub and press Enter  (e.g. pytorch, nvidia/cuda)  — / to focus",
                         id=f"{self.p}-query", classes="hub-query")
         with Horizontal(classes="hub-body"):
-            with Vertical():
+            with Vertical(classes="hub-repos-pane"):
                 yield HubRepoTable(id=f"{self.p}-repos", cursor_type="row", zebra_stripes=True)
-            with Vertical():
+            with Vertical(classes="hub-tags-pane"):
                 yield Input(placeholder="Tag filter (e.g. cuda12 runtime)", id=f"{self.p}-tagfilter",
                             classes="hub-tagfilter")
                 yield HubTagTable(id=f"{self.p}-tags", cursor_type="row", zebra_stripes=True)
@@ -895,11 +895,22 @@ class HubBrowser(Vertical):
 
     @on(DataTable.RowSelected, "HubRepoTable")
     def _repo_selected(self, e: DataTable.RowSelected) -> None:
-        self.load_tags(e.row_key.value)
+        self.load_tags(e.row_key.value, focus=True)
+
+    _tag_timer = None
+
+    @on(DataTable.RowHighlighted, "HubRepoTable")
+    def _repo_highlighted(self, e: DataTable.RowHighlighted) -> None:
+        # 커서를 옮기면 잠깐 뒤 태그를 불러온다 (빠르게 훑을 때 매번 요청하지 않도록)
+        key = e.row_key.value if e.row_key else None
+        if self._tag_timer:
+            self._tag_timer.stop()
+        if key and key != self.repo:
+            self._tag_timer = self.set_timer(0.4, lambda: self.load_tags(key))
 
     # ---- 태그
     @work(thread=True, exclusive=True, group="hub-tags")
-    def load_tags(self, repo: str) -> None:
+    def load_tags(self, repo: str, focus: bool = False) -> None:
         call = self.app.call_from_thread
         call(self.status, f"Loading tags of {repo}...")
         try:
@@ -913,8 +924,9 @@ class HubBrowser(Vertical):
         web = f"https://hub.docker.com/r/{hub_repo_path(repo).removeprefix('library/')}"
         if hub_repo_path(repo).startswith("library/"):
             web = f"https://hub.docker.com/_/{repo.split('/')[-1]}"
-        call(self.status, f"{repo}: {len(self.tags)} tags{more}.  p pull · n run   |   {web}")
-        call(self.query_one(HubTagTable).focus)
+        call(self.status, f"{repo}: {len(self.tags)} tags{more}.  Tab or Enter → tags, p pull · n run   |   {web}")
+        if focus:
+            call(self.query_one(HubTagTable).focus)
 
     @on(Input.Changed, ".hub-tagfilter")
     def fill_tags(self) -> None:
@@ -2440,7 +2452,8 @@ class DockerTUI(App):
     .tz-row { height: auto; }
     HubBrowser { height: 1fr; }
     .hub-body { height: 1fr; }
-    .hub-body > Vertical { width: 1fr; }
+    .hub-repos-pane { width: 1fr; }
+    .hub-tags-pane { width: 56; }
     HubRepoTable, HubTagTable { height: 1fr; }
     #hub-status, #myhub-status, #myhub-who { height: auto; }
     #settings { padding: 1 2; }
