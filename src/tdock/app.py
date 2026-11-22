@@ -957,6 +957,45 @@ class HubBrowser(Vertical):
             self.app.push_screen(RunForm(RunSpec(image=ref, tz=load_state().get("last_tz", TZ_SERVER))))
 
 
+IMAGE_NAME_RE = re.compile(r"[a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)*(?::[\w][\w.-]{0,127})?")
+
+
+class CommitPrompt(ModalScreen[Optional[str]]):
+    """컨테이너를 이미지로 저장할 이름"""
+
+    BINDINGS = [Binding("escape", "dismiss(None)", "Cancel")]
+
+    def __init__(self, container: str, default: str, mounts: int) -> None:
+        super().__init__()
+        self.container, self.default, self.mounts = container, default, mounts
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="dialog"):
+            yield Static(Text(f"Save {self.container} as an image", style="bold"))
+            yield Static(Text(
+                "Everything installed or changed inside the container is saved. "
+                + (f"Files in its {self.mounts} mounted folder(s) are NOT included. " if self.mounts else "")
+                + "The container is paused for a moment while saving and then keeps running.", style="dim"))
+            yield Label("Image name (name:tag)")
+            yield Input(self.default, id="commit-name")
+            with Horizontal(classes="buttons"):
+                yield Button("Save", variant="primary", id="commit-ok")
+                yield Button("Cancel (esc)", id="commit-cancel")
+
+    @on(Input.Submitted)
+    @on(Button.Pressed, "#commit-ok")
+    def ok(self) -> None:
+        v = self.query_one("#commit-name", Input).value.strip()
+        if not IMAGE_NAME_RE.fullmatch(v):
+            self.notify("Use name:tag or user/name:tag (lowercase).", severity="warning")
+            return
+        self.dismiss(v)
+
+    @on(Button.Pressed, "#commit-cancel")
+    def cancel(self) -> None:
+        self.dismiss(None)
+
+
 class PushPrompt(ModalScreen[Optional[str]]):
     BINDINGS = [Binding("escape", "dismiss(None)", "Cancel")]
 
@@ -2309,6 +2348,7 @@ class ContainerTable(DataTable):
         Binding("n", "app.new_container", "New"),
         Binding("m", "app.recreate", "Recreate"),
         Binding("v", "app.services", "Services"),
+        Binding("c", "app.commit_container", "Save as image"),
         Binding("s", "app.start_stop", "Start/Stop"),
         Binding("t", "app.restart_container", "Restart"),
         Binding("e", "app.exec_shell", "Shell"),
@@ -3078,6 +3118,41 @@ class DockerTUI(App):
         rc = p.wait()
         self.call_from_thread(log.write, "✓ Done" if rc == 0 else f"✗ Failed (exit {rc})",
                               "bold green" if rc == 0 else "bold red")
+        self.call_from_thread(log.finish)
+        self.call_from_thread(self.action_refresh_all)
+
+    def action_commit_container(self) -> None:
+        c = self.selected_container()
+        if not c:
+            return
+        name = c["Name"].lstrip("/")
+        base = re.sub(r"[^a-z0-9._-]+", "-", name.lower()).strip("-._") or "container"
+        tag = time.strftime("%Y%m%d-%H%M")
+        default = f"{self.hub_user}/{base}:{tag}" if self.hub_user else f"{base}:{tag}"
+        mounts = sum(1 for m in c.get("Mounts") or [] if m.get("Type") in ("bind", "volume"))
+        self.push_screen(CommitPrompt(name, default, mounts), lambda ref: ref and self.commit(name, ref))
+
+    def commit(self, container: str, ref: str) -> None:
+        log = TaskLog(f"Save as image: {ref}")
+        self.push_screen(log)
+        self.commit_task(log, container, ref)
+
+    @work(thread=True)
+    def commit_task(self, log: TaskLog, container: str, ref: str) -> None:
+        say = lambda m, st="": self.call_from_thread(log.write, m, st)
+        say(f"$ docker commit {container} {ref}", "dim")
+        say("Saving... (the container is paused briefly; large changes take longer)")
+        start = time.time()
+        try:
+            docker("commit", container, ref)
+            size = docker("image", "inspect", ref, "--format", "{{.Size}}").strip()
+            say(f"\n✓ Saved {ref} ({fmt_bytes(int(size)) if size.isdigit() else '?'}) in {int(time.time() - start)}s",
+                "bold green")
+            say("It is in the Images tab. Press n there to create a container from it"
+                + (", or u in My Hub to push it to Docker Hub." if self.hub_user
+                   else ". To push it, log in on the Settings tab and use u in My Hub."))
+        except DockerError as e:
+            say(f"\n✗ Failed: {e}", "bold red")
         self.call_from_thread(log.finish)
         self.call_from_thread(self.action_refresh_all)
 

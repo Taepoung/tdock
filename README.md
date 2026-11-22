@@ -16,6 +16,8 @@ and change the settings of an existing container without losing what you install
   - Options shown only when they apply: auto-restart, Docker inside the container (DooD), NVIDIA ulimits, host IPC (multi-GPU), debugger support
   - Live preview of the exact `docker run` command and validation before running
 - **Recreate** (`m`): commit the container, then rerun it with changed settings; rolls back automatically on failure
+- **Save as image** (`c`): snapshot a container (everything installed inside, not mounted folders) as an image,
+  without writing a Dockerfile; then push it from My Hub
 - **Services** (`v`): start SSH, a VS Code tunnel, Jupyter or your own commands inside a container
   - per service: *Start with container* and *Restart if it dies*
   - detects what is installed inside, shows live status and logs
@@ -120,7 +122,7 @@ tdock --version
 
 | Tab | Keys |
 |---|---|
-| Containers | `n` new, `m` recreate, `v` services, `s` start/stop, `t` restart, `e` shell, `l` logs, `d` delete |
+| Containers | `n` new, `m` recreate, `v` services, `c` save as image, `s` start/stop, `t` restart, `e` shell, `l` logs, `d` delete |
 | Services | `Ctrl+S` apply, `Esc` close |
 | Images | `n` run this image, `p` pull, `d` delete |
 | Hub / My Hub | `/` search (Hub), `Enter` show tags, `p` pull, `n` run this image, `u` push (My Hub) |
