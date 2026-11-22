@@ -729,6 +729,7 @@ class HubRepoTable(DataTable):
     BINDINGS = [
         Binding("slash", "search", "Search"),
         Binding("u", "push", "Push"),
+        Binding("r", "reload", "Reload"),
         Binding("left", "app.prev_tab", "Prev tab", show=False),
         Binding("right", "app.next_tab", "← → Tabs"),
     ]
@@ -737,7 +738,7 @@ class HubRepoTable(DataTable):
         # 올리기는 My Hub 에서만, 검색은 Hub 에서만
         box = _ancestor(self, HubBrowser)
         mine = bool(box and box.mine)
-        if action == "push":
+        if action in ("push", "reload"):
             return mine
         if action == "search":
             return not mine
@@ -745,6 +746,9 @@ class HubRepoTable(DataTable):
 
     def action_push(self) -> None:
         _ancestor(self, HubBrowser).push_local()
+
+    def action_reload(self) -> None:
+        _ancestor(self, HubBrowser).reload()
 
     def action_search(self) -> None:
         box = _ancestor(self, HubBrowser)
@@ -755,6 +759,7 @@ class HubRepoTable(DataTable):
 class HubTagTable(DataTable):
     BINDINGS = [
         Binding("u", "push", "Push"),
+        Binding("r", "reload", "Reload"),
         Binding("p", "pull", "Pull"),
         Binding("n", "run", "Run this image"),
         Binding("left", "app.prev_tab", "Prev tab", show=False),
@@ -763,10 +768,13 @@ class HubTagTable(DataTable):
 
     def check_action(self, action: str, parameters: tuple) -> Optional[bool]:
         box = _ancestor(self, HubBrowser)
-        return bool(box and box.mine) if action == "push" else True
+        return bool(box and box.mine) if action in ("push", "reload") else True
 
     def action_push(self) -> None:
         _ancestor(self, HubBrowser).push_local()
+
+    def action_reload(self) -> None:
+        _ancestor(self, HubBrowser).reload()
 
     def action_pull(self) -> None:
         _ancestor(self, HubBrowser).pull_selected()
@@ -868,7 +876,7 @@ class HubBrowser(Vertical):
         rows = [(f"{user}/{r['name']}", [f"{user}/{r['name']}", str(r.get("pull_count", 0)),
                                          ago(r.get("last_updated") or ""),
                                          Text((r.get("description") or "")[:60], style="dim")]) for r in repos]
-        call(self.fill_repos, rows, f"{len(rows)} public repositories. Enter shows tags, u pushes a local image."
+        call(self.fill_repos, rows, f"{len(rows)} public repositories. Enter shows tags, u pushes a local image, r reloads."
              if rows else "No public repositories yet. Press u to push a local image.")
 
     def fill_repos(self, rows: list, msg: str) -> None:
@@ -880,7 +888,9 @@ class HubBrowser(Vertical):
                 seen.add(key)
                 t.add_row(*cells, key=key)
         self.status(msg)
-        if len(rows) == 1:
+        if self.mine and self.repo in seen:
+            self.load_tags(self.repo)       # 새로고침: 열어둔 저장소의 태그도 다시
+        elif len(rows) == 1:
             self.load_tags(rows[0][0])
 
     @on(DataTable.RowSelected, "HubRepoTable")

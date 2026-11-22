@@ -125,7 +125,7 @@ tdock --version
 | Containers | `n` new, `m` recreate, `v` services, `c` save as image, `s` start/stop, `t` restart, `e` shell, `l` logs, `d` delete |
 | Services | `Ctrl+S` apply, `Esc` close |
 | Images | `n` run this image, `p` pull, `d` delete |
-| Hub / My Hub | `/` search (Hub), `Enter` show tags, `p` pull, `n` run this image, `u` push (My Hub) |
+| Hub / My Hub | `/` search (Hub), `Enter` show tags, `p` pull, `n` run this image, `u` push and `r` reload (My Hub) |
 | Mount folder tree | `→` add mount, `Backspace` parent, `o` open folder, `r` refresh |
 | Everywhere | `←` `→` switch tabs, `F5` refresh, `q` quit, `Ctrl+R` run (in the form), `Esc` cancel |
 
