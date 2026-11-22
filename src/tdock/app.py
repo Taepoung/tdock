@@ -2484,8 +2484,8 @@ class DockerTUI(App):
     #tasklog { width: 90%; height: 85%; border: thick $primary; background: $surface; padding: 1 2; }
     #tasklog RichLog { height: 1fr; border: round $panel; }
     #gpu-info, #df { padding: 1 2; }
-    #cleanup-buttons { height: auto; padding: 0 2; grid-size: 2; grid-gutter: 0 2; }
-    #cleanup-buttons Button { margin: 1 1 0 0; }
+    #cleanup-buttons { height: auto; padding: 1 2 0 2; grid-size: 2; grid-gutter: 1 2; grid-rows: 3; }
+    #cleanup-buttons Button { margin: 0; width: 100%; }
     """
     BINDINGS = [
         Binding("q", "quit", "Quit"),
